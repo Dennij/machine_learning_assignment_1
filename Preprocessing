@@ -1,0 +1,149 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt 
+import seaborn as sns 
+import os 
+
+# Sett stilen for visualiseringer
+sns.set_style("whitegrid")
+
+# --- FUNKSJONER ---
+
+def load_and_identify_missing_data(file_path='Ameshousing.csv'):
+    """
+    Laster inn data og identifiserer kolonner med manglende verdier.
+    """
+    print("--- Starter Datainnlasting og EDA ---")
+    try:
+        df = pd.read_csv(file_path)
+        print(f"Datasettet '{file_path}' lastet inn. Totalt antall rader: {len(df)}")
+    except FileNotFoundError:
+        print(f"Feil: Filen '{file_path}' ble ikke funnet. Stoppet.")
+        return None
+
+    # Finn antall manglende verdier per kolonne for analyse
+    missing_data = df.isnull().sum()
+    missing_data = missing_data[missing_data > 0].sort_values(ascending=False)
+
+    print(f"Fant {len(missing_data)} kolonner med manglende data. Håndteres i neste steg.")
+    
+    return df
+
+def handle_missing_values(df):
+    """
+    Imputer manglende verdier (NaN) i kategoriske ('None') og numeriske (0/Median) kolonner.
+    Fjerner også ID-kolonner.
+    """
+    
+    # 1. Kategoriske kolonner hvor NaN betyr "Ingen/None"
+    cols_none = ['Pool QC', 'Misc Feature', 'Alley', 'Fence', 'FireplaceQu', 
+                 'Garage Type', 'Garage Finish', 'Garage Qual', 'Garage Cond',
+                 'Bsmt Qual', 'Bsmt Cond', 'Bsmt Exposure', 'BsmtFin Type 1', 
+                 'BsmtFin Type 2', 'Mas Vnr Type', 'MSZoning', 'Utilities', 
+                 'Exterior 1st', 'Exterior 2nd', 'Kitchen Qual', 'Functional', 
+                 'Sale Type', 'Bldg Type']
+    
+    for col in cols_none:
+        if col in df.columns:
+            df[col] = df[col].fillna('None')
+
+    # 2. Numeriske kolonner hvor NaN betyr 0 (f.eks. ingen kjeller betyr 0 kjellerareal)
+    cols_zero = ['Garage Yr Blt', 'Garage Area', 'Garage Cars', 
+                 'BsmtFin SF 1', 'BsmtFin SF 2', 'Bsmt Unf SF', 
+                 'Total Bsmt SF', 'Bsmt Full Bath', 'Bsmt Half Bath', 
+                 'Mas Vnr Area']
+    
+    for col in cols_zero:
+        if col in df.columns:
+            df[col] = df[col].fillna(0)
+
+    # 3. LotFrontage (Lineært fotavtrykk) - Fylles med Median
+    if 'Lot Frontage' in df.columns:
+        df['Lot Frontage'] = df['Lot Frontage'].fillna(df['Lot Frontage'].median())
+
+    # 4. Fjerne ID-kolonner (unngår at de brukes som features)
+    for col in ['Id', 'PID', 'Order']:
+        if col in df.columns:
+            df = df.drop([col], axis=1)
+            
+    # 5. Imputere siste rest av kategoriske (få verdier) med MODUS
+    for col in df.select_dtypes(include='object').columns:
+        if df[col].isnull().any():
+            df[col] = df[col].fillna(df[col].mode()[0])
+            
+    # Bekreft at alle manglende verdier er håndtert
+    max_missing = df.isnull().sum().max()
+    print(f"Håndtering av manglende verdier fullført. Maks NaN: {max_missing}")
+
+    return df
+
+def analyze_and_handle_outliers(df):
+    """
+    Beregner korrelasjon, visualiserer topp-funksjoner og håndterer outliere.
+    """
+    
+    # 1. Korrelasjonsanalyse
+    correlation_matrix = df.corr(numeric_only=True)
+    sale_price_corr = correlation_matrix['SalePrice'].sort_values(ascending=False)
+    
+    print("\n--- Topp 3 Korrelerte Funksjoner ---")
+    print(sale_price_corr.head(4).drop('SalePrice')) # Fjerner SalePrice fra utskriften
+    
+    # 2. Opprett visuals-mappen om den ikke finnes
+    if not os.path.exists('visuals'):
+        os.makedirs('visuals')
+
+    # 3. Håndter Outliere i Gr Liv Area (basert på EDA)
+    # Fjerner rader der Gr Liv Area er veldig høy (> 4000)
+    outliers_to_remove = df[df['Gr Liv Area'] > 4000].index
+    df = df.drop(outliers_to_remove) 
+    
+    print(f"Fjernet {len(outliers_to_remove)} rader (outliere) basert på ekstremt Gr Liv Area.")
+    
+    # Lagre visualiseringsplot
+    plt.figure(figsize=(10, 6))
+    plt.scatter(x=df['Gr Liv Area'], y=df['SalePrice'])
+    plt.title('Gr Liv Area vs. SalePrice (Etter Outlier Fjerning)')
+    plt.savefig('visuals/02_GrLivArea_vs_SalePrice_clean.png')
+    plt.close()
+    
+    return df
+
+def feature_engineering(df):
+    """
+    Utfører transformasjon av SalePrice (log) og One-Hot Encoding.
+    """
+    
+    # 1. Log-transformasjon av SalePrice (Reduserer skjevhet/bias)
+    df['SalePrice'] = np.log1p(df['SalePrice'])
+    
+    # 2. One-Hot Encoding av kategoriske variabler
+    df_encoded = pd.get_dummies(df, drop_first=True)
+    
+    print(f"Feature Engineering: Antall kolonner økte fra {len(df.columns)} til {len(df_encoded.columns)}.")
+    
+    return df_encoded.fillna(0) # Fyller eventuelle siste NaN fra One-Hot med 0 (skal være få/ingen)
+
+# --- HOVEDLOGIKK ---
+
+if __name__ == '__main__':
+    
+    df = load_and_identify_missing_data()
+    
+    if df is not None:
+        # 1. Data Cleaning
+        df_imputed = handle_missing_values(df.copy()) 
+        
+        # 2. Analyse og Outlier Fjerning
+        df_clean = analyze_and_handle_outliers(df_imputed.copy())
+        
+        # 3. Feature Engineering og Transformasjon
+        final_data = feature_engineering(df_clean) 
+        
+        # 4. Lagre det ferdige datasettet
+        output_file = 'processed_ames_housing.csv'
+        final_data.to_csv(output_file, index=False)
+        
+        print("\n--- EDA og Preprocessing Fullført ---")
+        print(f"Klargjort data lagret i '{output_file}'.")
+        print(f"Klar for modellering med {len(final_data)} rader og {len(final_data.columns)} kolonner.")
